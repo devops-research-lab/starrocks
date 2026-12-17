@@ -37,10 +37,19 @@ public class Statistics {
     public enum StatsSource {
         NONE,
         TABLE_METADATA,
+        // The row count from table metadata, the value distribution (NDV, histogram, average size) of the columns that
+        // have ANALYZE statistics from ANALYZE (see ScanStatsCombiner). Kept between TABLE_METADATA and ANALYZE: the
+        // order ranks how strong a source is (see JDBCPushDownRuleUtils).
+        TABLE_METADATA_WITH_ANALYZE,
         ANALYZE,
         // ANALYZE statistics whose row count already applies the scan's partition-column conjuncts, from the
         // per-partition ANALYZE rows (see PartitionAnalyzedRows)
-        ANALYZE_PARTITIONS
+        ANALYZE_PARTITIONS;
+
+        // Whether the row count comes from table metadata, which counts the files or partitions planned for the scan.
+        public boolean isTableMetadataRowCount() {
+            return this == TABLE_METADATA || this == TABLE_METADATA_WITH_ANALYZE;
+        }
     }
 
     private final double outputRowCount;
@@ -199,6 +208,15 @@ public class Statistics {
      */
     public List<ScalarOperator> getAppliedConjuncts() {
         return appliedConjuncts;
+    }
+
+    /**
+     * Whether the source that computed these statistics reported the applied conjuncts. A source that reports none
+     * reports an empty list: that is not the same as not reporting at all, where the connector's resolver still
+     * derives them (see ScanAppliedConjuncts).
+     */
+    public boolean hasReportedAppliedConjuncts() {
+        return appliedConjuncts != null;
     }
 
     /**

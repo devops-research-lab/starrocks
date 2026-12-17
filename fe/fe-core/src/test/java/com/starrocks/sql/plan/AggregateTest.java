@@ -2205,6 +2205,29 @@ public class AggregateTest extends PlanTestBase {
         assertContains(plan, "args: BOOLEAN; result: BIGINT");
     }
 
+    // sum over a DECIMAL256 returns DECIMAL256, so sum(x + c) is rewritten to sum(x) + count(x) * c in DECIMAL256:
+    // both the new sum and count(x) * c keep that width instead of falling back to DECIMAL128.
+    @Test
+    public void testRewriteSumByAssociativeOnDecimal256() throws Exception {
+        starRocksAssert.withTable("CREATE TABLE t_sum_dec256 (k int NOT NULL, d256 decimal(76, 2)) " +
+                "DUPLICATE KEY(k) DISTRIBUTED BY HASH(k) BUCKETS 1 PROPERTIES ('replication_num' = '1')");
+        try {
+            for (String sum : new String[] {"sum(d256 + 1)", "sum(d256 - 1)", "sum(1 + d256)", "sum(d256 + 1.555)"}) {
+                String plan = getVerboseExplain("select " + sum + " from t_sum_dec256");
+                assertContains(plan, "count[");
+                assertContains(plan, "args: DECIMAL256; result: DECIMAL256(76,");
+                assertNotContains(plan, "DECIMAL128");
+            }
+        } finally {
+            starRocksAssert.dropTable("t_sum_dec256");
+        }
+        // the cast to DECIMAL256 stays: sum(DECIMAL64) returns DECIMAL128, not the DECIMAL256 of the original sum
+        String plan = getVerboseExplain("select sum(cast(id_decimal as decimal(76, 2)) + 1) from test_all_type");
+        assertContains(plan, "count[");
+        assertContains(plan, "args: DECIMAL256; result: DECIMAL256(76,2)");
+        assertNotContains(plan, "args: DECIMAL64; result: DECIMAL256");
+    }
+
     @Test
     public void testRewriteSumByAssociativeRule() throws Exception {
         // 1. different types
@@ -3465,7 +3488,7 @@ public class AggregateTest extends PlanTestBase {
             // '1' is the aggregated value, so it is not re-appended to the merge phase args --
             // only the remaining constant args ('2' and the separator) are carried over.
             assertContains(plan, "  2:AGGREGATE (merge finalize)\n" +
-                    "  |  output: group_concat(4: group_concat, '2', ',')\n" +
+                    "  |  output: group_concat(DISTINCT 4: group_concat, '2', ',')\n" +
                     "  |  group by: 1: v1\n" +
                     "  |  \n" +
                     "  1:AGGREGATE (update serialize)\n" +
@@ -3794,6 +3817,34 @@ public class AggregateTest extends PlanTestBase {
         } finally {
             sv.setEnableRuntimeAdaptiveDop(oldAdaptive);
             sv.setEnableSpill(oldSpill);
+        }
+    }
+
+    @Test
+    public void testLocalAggLimitIsNotAppliedBeforeHaving() throws Exception {
+        // The HAVING predicate is evaluated by the global aggregation, so a local aggregation that stops
+        // after LIMIT groups may hand over only groups that HAVING then filters out
+        int stage = connectContext.getSessionVariable().getNewPlannerAggStage();
+        boolean eliminateAgg = connectContext.getSessionVariable().isEnableEliminateAgg();
+        connectContext.getSessionVariable().setNewPlanerAggStage(2);
+        connectContext.getSessionVariable().setEnableEliminateAgg(true);
+        try {
+            // max(v1) grouped by v1 is eliminated, so the aggregation is a plain GROUP BY with a HAVING
+            String plan = getFragmentPlan("select v1 from t0 group by v1 having max(v1) = 2 limit 1");
+            assertContains(plan, "having: 1: v1 = 2");
+            assertContains(plan, "1:AGGREGATE (update serialize)\n" +
+                    "  |  STREAMING\n" +
+                    "  |  group by: 1: v1\n" +
+                    "  |  \n");
+            // without a HAVING the local aggregation still stops early
+            plan = getFragmentPlan("select v1 from t0 group by v1 limit 1");
+            assertContains(plan, "1:AGGREGATE (update serialize)\n" +
+                    "  |  STREAMING\n" +
+                    "  |  group by: 1: v1\n" +
+                    "  |  limit: 1");
+        } finally {
+            connectContext.getSessionVariable().setNewPlanerAggStage(stage);
+            connectContext.getSessionVariable().setEnableEliminateAgg(eliminateAgg);
         }
     }
 }
