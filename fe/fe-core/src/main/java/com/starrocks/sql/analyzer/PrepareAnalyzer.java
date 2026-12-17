@@ -49,21 +49,12 @@ public class PrepareAnalyzer {
             if (!(innerStmt instanceof QueryStatement)) {
                 ErrorReport.reportSemanticException(ErrorCode.ERR_UNSUPPORTED_PS, ErrorType.UNSUPPORTED);
             }
-<<<<<<< HEAD
-=======
             // The parser wraps any statement with a ? placeholder into a PrepareStmt without a name. Only
             // COM_STMT_PREPARE names it and can bind values later; a text-protocol query would be registered
             // and answered with OK without ever being executed.
             if (prepareStmt.getName().isEmpty() && session.getCommand() != MysqlCommand.COM_STMT_PREPARE) {
                 throw new SemanticException("? placeholders are only allowed in prepared statements");
             }
-            // PREPARE retains and reuses innerStmt across EXECUTE calls. Reject search() before analysis
-            // lowers it in place, otherwise later reanalysis would lose the original DSL and index checks.
-            SearchFunctionValidator.rejectPreparedStatement((QueryStatement) innerStmt);
-            // For the same reason, a call that answers for the session would answer every EXECUTE with its
-            // PREPARE-time rows.
-            AgentBaseRelations.rejectSessionTableFunctionsInPreparedStatement((QueryStatement) innerStmt);
->>>>>>> 215602b25e7... [BugFix][RB-1114] Reject a ? placeholder in a text-protocol query (#72685)
             // Analyzing when preparing is only used to return the correct resultset meta, but not to generate an
             // execution plan
             Analyzer.analyze(innerStmt, ConnectContext.get());

@@ -4506,14 +4506,28 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
 
     def assert_explain_costs_cardinality_between(self, query, low, high):
         """
-        assert every scan node's estimated cardinality (`cardinality=N` in explain costs) lies in [low, high].
+        assert every scan node's estimated cardinality in explain costs (`cardinality=N`, or `cardinality: N` as an
+        HDFS scan prints it) lies in [low, high]; the cardinalities of the other nodes are not checked.
         For an estimate that may legitimately move within bounds (e.g. a predicate left to a default selectivity),
         where pinning the exact number makes the case brittle.
         """
         sql = "explain costs %s" % query
         res = self.execute_sql(sql, True)
         plan_string = "\n".join(item[0] for item in res["result"])
-        cardinalities = [int(value) for value in re.findall(r"cardinality=(\d+)", plan_string)]
+        # split the plan into node blocks at the node headers (`  0:HdfsScanNode`, `  |----3:EXCHANGE`) and read the
+        # first cardinality of each scan node's block
+        cardinalities = []
+        in_scan = False
+        for line in plan_string.split("\n"):
+            header = re.match(r"^[\s|-]*\d+:(\S+)", line)
+            if header:
+                in_scan = header.group(1).endswith("ScanNode")
+                continue
+            if in_scan:
+                found = re.search(r"cardinality(?:=|: )(\d+)", line)
+                if found:
+                    cardinalities.append(int(found.group(1)))
+                    in_scan = False
         tools.assert_true(len(cardinalities) > 0, "no scan cardinality found in plan:\n %s" % plan_string)
         for cardinality in cardinalities:
             tools.assert_true(
@@ -4540,8 +4554,9 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
         """
         Execute `query` with profiling enabled and return the StatsSource recorded in the query
         profile for the scan whose table label ends with `table` (the label is the qualified table
-        name, e.g. 'catalog.db.tbl', so passing just 'tbl' is enough). Returns one of
-        NONE / ANALYZE / TABLE_METADATA, or None if no matching StatsSource entry is found.
+        name, e.g. 'catalog.db.tbl', so passing just 'tbl' is enough). Returns the name of the source
+        (NONE / TABLE_METADATA / TABLE_METADATA_WITH_ANALYZE / ANALYZE / ANALYZE_PARTITIONS), or None if no
+        matching StatsSource entry is found.
         """
         # Enable synchronous profile so it is available immediately after the query returns.
         self.execute_sql("set enable_profile = true", True)
@@ -4559,7 +4574,7 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
         # StatsSource entries render as "- <qualified_table_name>: <SOURCE>" under the
         # "StatsSource:" section of the profile.
         for line in profile_text.split("\n"):
-            m = re.match(r"-\s+(\S+):\s+(NONE|ANALYZE|TABLE_METADATA)\s*$", line.strip())
+            m = re.match(r"-\s+(\S+):\s+([A-Z_]+)\s*$", line.strip())
             if m and (m.group(1) == table or m.group(1).endswith("." + table)):
                 return m.group(2)
         return None
@@ -4567,7 +4582,7 @@ out.append("${{dictMgr.NO_DICT_STRING_COLUMNS.contains(cid)}}")
     def assert_stats_source(self, query, table, expect_source):
         """
         Assert the StatsSource of the scan on `table` in the query profile of `query`
-        equals `expect_source` (one of NONE / ANALYZE / TABLE_METADATA).
+        equals `expect_source` (a StatsSource name, e.g. TABLE_METADATA_WITH_ANALYZE).
         """
         actual = self.get_query_stats_source(query, table)
         tools.assert_equal(
